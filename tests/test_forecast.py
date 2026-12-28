@@ -1,16 +1,12 @@
-"""Offline regression tests for issue #1. Run with python -m unittest test_forecast."""
-import runpy
+"""Offline regression tests for issue #1."""
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-# Keep the real tool functions without installing or starting the MCP transport.
-sdk = Mock()
-sdk.MCPServer.return_value.tool.return_value = lambda func: func
-with patch.dict(sys.modules, {"mcp.server.mcpserver": sdk}):
-    tools = runpy.run_path(str(Path(__file__).with_name("server.py")))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import server  # noqa: E402
 
 start = datetime(2026, 11, 30, tzinfo=timezone.utc)
 
@@ -22,9 +18,37 @@ def forecast(rows, now=start + timedelta(minutes=31, seconds=56)):
         feed.append([stamp.strftime("%Y-%m-%d %H:%M:%S"), str(kp), status, None])
     clock = Mock(wraps=datetime)
     clock.now.return_value = now
-    aurora = tools["get_aurora_visibility"]
-    with patch.dict(aurora.__globals__, datetime=clock, _fetch=lambda path: feed):
-        return aurora(64), tools["get_kp_forecast_3day"]()["days"]
+    with patch.object(server, "datetime", clock), patch.object(server, "_fetch", return_value=feed):
+        return server.get_aurora_visibility(64), server.get_kp_forecast_3day()["days"]
+
+
+def test_forecast_days_takes_the_daily_maximum():
+    rows = [(h, 5.67 if h == 3 else 2, "predicted") for h in range(0, 72, 3)]
+    _, days = forecast(rows)
+    assert [d["max_kp"] for d in days] == [5.67, 2, 2]
+    assert all(d["level"] == server._level(d["max_kp"]) for d in days)
+
+
+def test_forecast_days_caps_at_three():
+    _, days = forecast([(h, 3, "predicted") for h in range(0, 120, 3)])
+    assert len(days) == 3
+
+
+def test_observed_points_are_excluded_from_forecasts():
+    rows = [(h, 2, "predicted") for h in range(0, 25, 3)]
+    result, _ = forecast(rows + [(3, 9, "observed")])
+    assert result["forecast_max_kp_24h"] == 2
+
+
+def test_next24_max_ignores_points_beyond_the_window():
+    rows = [(h, 2, "predicted") for h in range(0, 24, 3)]
+    result, _ = forecast(rows + [(-3, 9, "predicted"), (24, 9, "predicted")], start)
+    assert result["forecast_max_kp_24h"] == 2
+
+
+def test_next24_max_is_none_without_usable_points():
+    result, _ = forecast([(0, 9, "observed")])
+    assert result["forecast_max_kp_24h"] is None
 
 
 class ForecastTests(unittest.TestCase):

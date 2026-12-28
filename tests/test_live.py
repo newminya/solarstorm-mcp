@@ -48,7 +48,13 @@ def test_forecast_covers_up_to_three_days():
     assert 1 <= len(r["days"]) <= 3
     dates = [d["date"] for d in r["days"]]
     assert dates == sorted(dates), "days must be chronological"
+    assert any(d["blocks_found"] for d in r["days"]), "No usable NOAA forecast blocks"
     for d in r["days"]:
+        assert 0 <= d["blocks_found"] <= d["blocks_expected"]
+        assert d["complete"] == (d["blocks_found"] == d["blocks_expected"])
+        if not d["complete"]:
+            assert d["max_kp"] is None and d["level"] is None
+            continue
         assert 0 <= d["max_kp"] <= 9
         assert d["level"] == server._level(d["max_kp"])
 
@@ -63,6 +69,11 @@ def test_flare_classes_are_well_formed():
 def test_aurora_verdict_is_consistent_with_the_numbers():
     r = call("get_aurora_visibility", 48.2)
     assert r["kp_needed_naked_eye"] == 8
+    assert 0 <= r["blocks_found"] <= r["blocks_expected"]
+    assert r["complete"] == (r["blocks_found"] == r["blocks_expected"])
+    if not r["complete"]:
+        assert r["visible_tonight"] is None and r["forecast_max_kp_24h"] is None
+        return
     assert r["visible_tonight"] == (r["forecast_max_kp_24h"] >= 8)
 
 
