@@ -90,31 +90,44 @@ def _level(kp: float) -> str:
     return "severe" if kp >= 7 else "high" if kp >= 5 else "moderate" if kp >= 3 else "low"
 
 
-def _forecast_days(points: list[dict]) -> list[dict]:
-    """Max forecast Kp per Europe/Berlin calendar day, next 3 days."""
-    now = datetime.now(timezone.utc)
-    days: dict[str, float] = {}
+def _forecast_blocks(points: list[dict], now: datetime, hours: int):
+    """Yield each UTC block overlapping [now, now + hours), including gaps."""
+    slot = now.replace(hour=now.hour // 3 * 3, minute=0, second=0, microsecond=0)
+    values = {}
     for p in points:
-        if p["observed"] not in ("", "estimated", "predicted"):
-            continue
-        if p["time"] < now - timedelta(hours=3) or p["time"] > now + timedelta(hours=72):
-            continue
-        key = p["time"].astimezone(BERLIN).strftime("%Y-%m-%d")
-        days[key] = max(days.get(key, 0.0), p["kp"])
-    return [
-        {"date": d, "max_kp": round(k, 2), "level": _level(k)}
-        for d, k in sorted(days.items())[:3]
-    ]
+        if p["observed"] in ("", "estimated", "predicted"):
+            t = p["time"]
+            values[t] = max(values.get(t, p["kp"]), p["kp"])
+    while slot < now + timedelta(hours=hours):
+        yield slot, values.get(slot)
+        slot += timedelta(hours=3)
 
 
-def _next24_max(points: list[dict]) -> float | None:
+def _coverage(blocks: list[float | None]) -> tuple[float | None, dict]:
+    values = [kp for kp in blocks if kp is not None]
+    complete = len(values) == len(blocks)
+    return (max(values) if complete and values else None,
+            {"complete": complete, "blocks_found": len(values), "blocks_expected": len(blocks)})
+
+
+def _forecast_days(points: list[dict]) -> list[dict]:
+    """Group remaining block starts by Berlin date, including missing slots."""
     now = datetime.now(timezone.utc)
-    vals = [
-        p["kp"] for p in points
-        if p["observed"] in ("", "estimated", "predicted")
-        and now - timedelta(hours=3) <= p["time"] <= now + timedelta(hours=24)
-    ]
-    return max(vals) if vals else None
+    today = now.astimezone(BERLIN).date()
+    days = {}
+    for slot, kp in _forecast_blocks(points, now, 72):
+        day = slot.astimezone(BERLIN).date()
+        if day < today:
+            continue
+        key = day.isoformat()
+        days.setdefault(key, []).append(kp)
+    result = []
+    for date, blocks in list(days.items())[:3]:
+        peak, coverage = _coverage(blocks)
+        result.append({"date": date, **coverage,
+                       "max_kp": round(peak, 2) if peak is not None else None,
+                       "level": _level(peak) if peak is not None else None})
+    return result
 
 
 def _flux_to_class(flux: float) -> str:
@@ -171,8 +184,6 @@ def get_kp_forecast_3day() -> dict:
     except Exception as e:
         return {"error": f"NOAA request failed: {e}"}
     days = _forecast_days(points)
-    if not days:
-        return {"error": "No forecast data available"}
     return {"days": days, "timezone": "Europe/Berlin", "source": "NOAA SWPC",
             "note": "Kp>=5 is a G1 geomagnetic storm on the NOAA scale."}
 
@@ -208,11 +219,13 @@ def get_aurora_visibility(latitude: float) -> dict:
         points = _parse_kp(_fetch("/products/noaa-planetary-k-index-forecast.json"))
     except Exception as e:
         return {"error": f"NOAA request failed: {e}"}
-    max24 = _next24_max(points)
-    if max24 is None:
-        return {"error": "No forecast data available"}
+    blocks = _forecast_blocks(points, datetime.now(timezone.utc), 24)
+    max24, coverage = _coverage([kp for _, kp in blocks])
     needed = _kp_needed(latitude)
-    if needed is None:
+    if max24 is None:
+        visible = None
+        verdict = "Incomplete NOAA forecast: aurora visibility is unknown."
+    elif needed is None:
         verdict = "Practically never visible at this latitude (only extreme historical storms)."
         visible = False
     else:
@@ -227,7 +240,8 @@ def get_aurora_visibility(latitude: float) -> dict:
     return {
         "latitude": latitude,
         "kp_needed_naked_eye": needed,
-        "forecast_max_kp_24h": round(max24, 2),
+        **coverage,
+        "forecast_max_kp_24h": round(max24, 2) if max24 is not None else None,
         "visible_tonight": visible,
         "verdict": verdict,
         "details": "https://solarstorm.today/aurora-tonight/",

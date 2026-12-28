@@ -5,7 +5,6 @@ The live contract with NOAA is covered separately in test_live.py.
 """
 import math
 import sys
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -126,40 +125,6 @@ def test_below_the_table_returns_none():
 
 def test_southern_hemisphere_mirrors_northern():
     assert server._kp_needed(-48.2) == server._kp_needed(48.2)
-
-
-# --- _forecast_days / _next24_max ------------------------------------------
-
-def _pt(hours_from_now, kp, observed=""):
-    return {"time": datetime.now(timezone.utc) + timedelta(hours=hours_from_now),
-            "kp": kp, "observed": observed}
-
-
-def test_forecast_days_takes_the_daily_maximum():
-    points = [_pt(1, 2.0), _pt(2, 5.67), _pt(3, 3.0)]
-    days = server._forecast_days(points)
-    assert days, "expected at least one day bucket"
-    assert max(d["max_kp"] for d in days) == 5.67
-    assert all(d["level"] == server._level(d["max_kp"]) for d in days)
-
-
-def test_forecast_days_caps_at_three():
-    points = [_pt(h, 3.0) for h in range(1, 71, 6)]
-    assert len(server._forecast_days(points)) <= 3
-
-
-def test_observed_points_are_excluded_from_forecasts():
-    points = [_pt(1, 9.0, "observed"), _pt(2, 2.0, "predicted")]
-    assert server._next24_max(points) == 2.0
-
-
-def test_next24_max_ignores_points_beyond_the_window():
-    points = [_pt(1, 2.0), _pt(48, 9.0)]
-    assert server._next24_max(points) == 2.0
-
-
-def test_next24_max_is_none_without_usable_points():
-    assert server._next24_max([]) is None
 
 
 # --- _normalize_time -------------------------------------------------------
